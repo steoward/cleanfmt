@@ -1,0 +1,62 @@
+namespace cleanfmt
+
+test "safe_join accepts nested relative paths" {
+    let p = try { safe_join("out", "a/b/c.txt")? } catch {
+        ExtractFault.UnsafePath => "FAULT"
+        ExtractFault.Limit => "FAULT"
+        ExtractFault.BadArchive => "FAULT"
+    }
+    assert p.contains("a")
+    assert p.contains("c.txt")
+}
+
+test "safe_join refuses traversal, absolute paths and drive prefixes" {
+    let cases = ["../escape.txt", "a/../../escape.txt", "/etc/passwd", "C:\\secret", "a\\b", ""]
+    for c in cases {
+        let ok = try { let _ = safe_join("out", c)?; true } catch {
+            ExtractFault.UnsafePath => false
+            ExtractFault.Limit => false
+            ExtractFault.BadArchive => false
+        }
+        assert !ok
+    }
+}
+
+test "extracts a standard ZIP archive into memory" {
+    provide { std.sys.MemFs } {
+        let ar = zip.Archive.new()
+        ar.put("sub/note.txt", std.bytes.of_str("zipped"), zip.Method.Deflated)?
+        ar.put("top.txt", std.bytes.of_str("top"), zip.Method.Stored)?
+        std.sys.Fs.write("sample.zip", ar.to_bytes())?
+        let n = extract_zip("sample.zip", "out")?
+        assert n == 9
+        assert std.sys.Fs.read_text("out/sub/note.txt")? == "zipped"
+        assert std.sys.Fs.read_text("out/top.txt")? == "top"
+    }
+}
+
+test "refuses a ZIP entry that escapes the output directory" {
+    provide { std.sys.MemFs } {
+        let ar = zip.Archive.new()
+        ar.put("../escape.txt", std.bytes.of_str("nope"), zip.Method.Stored)?
+        std.sys.Fs.write("evil.zip", ar.to_bytes())?
+        let ok = try { let _ = extract_zip("evil.zip", "out")?; true } catch {
+            ExtractFault.UnsafePath => false
+            ExtractFault.Limit => false
+            ExtractFault.BadArchive => false
+            std.sys.IoError { .. } => false
+        }
+        assert !ok
+        assert !std.sys.Fs.exists("escape.txt")?
+    }
+}
+
+test "extracts a standard GZIP stream" {
+    provide { std.sys.MemFs } {
+        let gz = std.compress.gzip.compress(std.bytes.of_str("gunzipped"))
+        std.sys.Fs.write("hello.txt.gz", gz)?
+        let n = extract_gzip("hello.txt.gz", "out")?
+        assert n == 9
+        assert std.sys.Fs.read_text("out/hello.txt")? == "gunzipped"
+    }
+}

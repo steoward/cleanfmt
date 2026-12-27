@@ -1,0 +1,75 @@
+namespace cleanfmt
+
+/// Pure magic-byte classification of widely documented container and file formats.
+/// No proprietary formats, decryption, or format-specific decoding are implemented here.
+fn matches_at(head: [u8], offset: u64, sig: [u8]) -> bool {
+    if offset + sig.len() > head.len() { return false }
+    loop (i: u64 = 0) {
+        if i >= sig.len() { break true }
+        if head[offset + i] != sig[i] { break false }
+        continue(i + 1)
+    }
+}
+
+pub fn detect_kind(head: [u8]) -> str {
+    if matches_at(head, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { return "png" }
+    if head.len() >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff { return "jpeg" }
+    if matches_at(head, 0, [0x47, 0x49, 0x46, 0x38]) { return "gif" }
+    if matches_at(head, 0, [0x42, 0x4d]) { return "bmp" }
+    if matches_at(head, 0, [0x52, 0x49, 0x46, 0x46]) {
+        if matches_at(head, 8, [0x57, 0x41, 0x56, 0x45]) { return "riff-wave" }
+        if matches_at(head, 8, [0x41, 0x56, 0x49, 0x20]) { return "riff-avi" }
+        return "riff"
+    }
+    if matches_at(head, 0, [0x4f, 0x67, 0x67, 0x53]) { return "ogg" }
+    if matches_at(head, 0, [0x66, 0x4c, 0x61, 0x43]) { return "flac" }
+    if matches_at(head, 0, [0x49, 0x44, 0x33]) { return "id3" }
+    if matches_at(head, 0, [0x50, 0x4b, 0x03, 0x04]) ||
+       matches_at(head, 0, [0x50, 0x4b, 0x05, 0x06]) ||
+       matches_at(head, 0, [0x50, 0x4b, 0x07, 0x08]) { return "zip" }
+    if head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b { return "gzip" }
+    if matches_at(head, 0, [0x28, 0xb5, 0x2f, 0xfd]) { return "zstd" }
+    if matches_at(head, 0, [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) { return "xz" }
+    if matches_at(head, 0, [0x42, 0x5a, 0x68]) { return "bzip2" }
+    if matches_at(head, 0, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) { return "7z" }
+    if matches_at(head, 257, [0x75, 0x73, 0x74, 0x61, 0x72]) { return "tar" }
+    if matches_at(head, 0, [0x25, 0x50, 0x44, 0x46, 0x2d]) { return "pdf" }
+    if matches_at(head, 0, [0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00]) { return "sqlite" }
+    if head.len() >= 2 && head[0] == 0x4d && head[1] == 0x5a { return "mz" }
+    if head.len() >= 4 && head[0] == 0x7f && head[1] == 0x45 && head[2] == 0x4c && head[3] == 0x46 { return "elf" }
+    if head.len() > 0 && (head[0] == 0x7b || head[0] == 0x5b) {
+        if try { std.bytes.validate_utf8(head)?; true } catch { std.Malformed => false } { return "json-or-text" }
+    }
+    if is_utf8_text(head) { return "utf8-text" }
+    "binary"
+}
+
+pub fn is_utf8_text(head: [u8]) -> bool {
+    if !try { std.bytes.validate_utf8(head)?; true } catch { std.Malformed => false } { return false }
+    loop (i: u64 = 0) {
+        if i >= head.len() { break true }
+        let b = head[i]
+        let printable = (b >= 0x20 && b <= 0x7e) || b == 0x09 || b == 0x0a || b == 0x0d || b >= 0x80
+        if !printable { break false }
+        continue(i + 1)
+    }
+}
+
+/// Percentage (0..100) of sampled bytes that are printable ASCII or common whitespace.
+pub fn printable_pct(head: [u8]) -> u64 {
+    if head.len() == 0 { return 0 }
+    let count: u64 = 0
+    for b in head {
+        if (b >= 0x20 && b <= 0x7e) || b == 0x09 || b == 0x0a || b == 0x0d { count += 1 }
+    }
+    count * 100 / head.len()
+}
+
+/// Number of distinct byte values in the sample (0..256); a simple texture heuristic.
+pub fn distinct_bytes(head: [u8]) -> u64 {
+    let seen = [false; 256]
+    for b in head { seen[b.to_u64()] = true }
+    let n: u64 = 0
+    for flag in seen { if flag { n += 1 } }
+    n
+}

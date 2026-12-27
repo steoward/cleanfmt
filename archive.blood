@@ -1,0 +1,133 @@
+namespace cleanfmt
+
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024
+pub const MAX_TOTAL_OUT: u64 = 512 * 1024 * 1024
+pub const MAX_ENTRIES: u64 = 10_000
+
+@derive(Copy, Eq, Show)
+pub enum ExtractFault {
+    UnsafePath
+    Limit
+    BadArchive
+}
+
+fn leaf_name(path: str) -> str {
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == 0x2f || c == 0x5c { last = i + 1 }
+        i += 1
+    }
+    path[last..path.len()].clone()
+}
+
+/// Rejects absolute paths, drive prefixes, NUL bytes, backslashes and parent traversal;
+/// then verifies the resolved destination stays under `out_dir`.
+pub fn safe_join(out_dir: str, entry: str) -> str fails { ExtractFault } {
+    if entry.is_empty() || entry.contains("\0") { fail .UnsafePath }
+    if entry.starts_with("/") || entry.starts_with("\\") { fail .UnsafePath }
+    if entry.len() >= 2 && entry.byte(1) == 0x3a { fail .UnsafePath }
+    let clean = ""
+    for seg in entry.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." || seg.contains("\\") { fail .UnsafePath }
+        if !clean.is_empty() { clean.push("/") }
+        clean.push(seg)
+    }
+    if clean.is_empty() { fail .UnsafePath }
+    let root = std.path.normalize(out_dir)
+    let full = std.path.normalize(std.path.join(root, clean))
+    if !std.path.is_under_in(std.path.host_flavor(), full, root) { fail .UnsafePath }
+    full
+}
+
+fn write_entry(out_dir: str, rel: str, data: [u8]) -> u64
+        needs { std.sys.Fs } fails { std.sys.IoError, ExtractFault } {
+    let full = safe_join(out_dir, rel)?
+    let parent = std.path.parent(full) ?? out_dir
+    std.sys.Fs.make_dir_all(parent)?
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(data)
+    std.sys.Fs.write(full, std.bytes.Bytes.into_vec(buf))?
+    data.len()
+}
+
+fn zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: MAX_ENTRIES,
+        max_archive_bytes: MAX_ARCHIVE_BYTES,
+        ..zip.Options.default()
+    }
+}
+
+fn parse_zip(data: [u8]) -> zip.Archive fails { ExtractFault } {
+    try {
+        zip.Archive.from_bytes_with(data, zip_options())?
+    } catch {
+        e => { fail ExtractFault.BadArchive }
+    }
+}
+
+fn zip_entry_bytes(ar: zip.Archive, index: u64) -> Vec<u8> fails { ExtractFault } {
+    try {
+        zip.Archive.bytes_at(ar, index, zip_options())?
+    } catch {
+        e => { fail ExtractFault.BadArchive }
+    }
+}
+
+fn gunzip(data: [u8]) -> Vec<u8> fails { ExtractFault } {
+    try {
+        std.compress.gzip.decompress(data, MAX_TOTAL_OUT)?
+    } catch {
+        e => { fail ExtractFault.BadArchive }
+    }
+}
+
+/// Extracts a standard ZIP archive (stored/deflated) with strict bounds and Zip-Slip guards.
+pub fn extract_zip(archive_path: str, out_dir: str) -> u64
+        needs { std.sys.Fs } fails { std.sys.IoError, ExtractFault } {
+    let data = std.sys.Fs.read_regular_bounded(archive_path, MAX_ARCHIVE_BYTES)?.into_vec()
+    let ar = parse_zip(data.view_of())?
+    let entries = ar.entries()
+    if entries.len() > MAX_ENTRIES { fail .Limit }
+    let written: u64 = 0
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let rel = e.path.clone()
+        if rel.ends_with("/") { continue }
+        if !(e.method is .Stored || e.method is .Deflated) { fail .BadArchive }
+        if e.uncompressed_size > MAX_TOTAL_OUT - written { fail .Limit }
+        let content = zip_entry_bytes(ar, i)?
+        written += write_entry(out_dir, rel, content.view_of())?
+    }
+    written
+}
+
+/// Decompresses a standard single- or multi-member GZIP file into `out_dir`.
+pub fn extract_gzip(archive_path: str, out_dir: str) -> u64
+        needs { std.sys.Fs } fails { std.sys.IoError, ExtractFault } {
+    let data = std.sys.Fs.read_regular_bounded(archive_path, MAX_ARCHIVE_BYTES)?.into_vec()
+    let plain = gunzip(data.view_of())?
+    let leaf = leaf_name(archive_path)
+    let name = if leaf.ends_with(".gz") {
+        let cut = leaf.len() - 3
+        leaf[0..cut].clone()
+    } else {
+        "${leaf}.out"
+    }
+    write_entry(out_dir, name, plain.view_of())?
+    plain.len()
+}
+
+/// Dispatches extraction based on standard magic bytes only.
+pub fn extract_standard(archive: str, out_dir: str) -> u64
+        needs { std.sys.Fs } fails { std.sys.IoError, ExtractFault } {
+    let head = head_bytes(archive, SAMPLE_BYTES)?
+    match detect_kind(head.view_of()) {
+        "zip" => extract_zip(archive, out_dir)?,
+        "gzip" => extract_gzip(archive, out_dir)?,
+        _ => fail ExtractFault.BadArchive,
+    }
+}

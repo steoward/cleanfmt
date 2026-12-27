@@ -1,0 +1,82 @@
+namespace cleanfmt
+
+pub const MAX_DEPTH: u64 = 32
+pub const MAX_FILES: u64 = 50_000
+pub const SAMPLE_BYTES: u64 = 4_096
+
+@derive(std.Json, Eq, Ord)
+pub struct FileRecord {
+    pub path: str,
+    pub size: u64,
+    pub digest: str,
+    pub kind: str,
+}
+
+@derive(std.Json, Eq)
+pub struct Manifest {
+    pub format: str,
+    pub version: u64,
+    pub root: str,
+    pub confirm_owned: bool,
+    pub files: Vec<FileRecord>,
+}
+
+pub struct Diff {
+    pub matched: u64,
+    pub added: Vec<str>,
+    pub removed: Vec<str>,
+    pub changed: Vec<str>,
+}
+
+fn walk(dir: str, rel: str, depth: u64, mut out: Vec<FileRecord>) -> ()
+        needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > MAX_DEPTH || out.len() >= MAX_FILES { return }
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        if out.len() >= MAX_FILES { break }
+        let child = std.path.join(dir, e.name)
+        let child_rel = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is .Dir {
+            walk(child, child_rel, depth + 1, mut out)?
+        } else if e.kind is .File {
+            let (size, digest) = file_hash(child)?
+            let head = head_bytes(child, SAMPLE_BYTES)?
+            out.push(FileRecord { path: child_rel, size, digest, kind: detect_kind(head.view_of()) })
+        }
+        // Symlinks and other special entries are deliberately neither followed nor hashed.
+    }
+}
+
+pub fn scan_dir(root: str) -> Vec<FileRecord> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<FileRecord> = []
+    walk(root, "", 0, mut files)?
+    files.sort()
+    files
+}
+
+pub fn manifest_text(manifest: Manifest) -> str {
+    std.json.encode_pretty(manifest)
+}
+
+pub fn parse_manifest(text: str) -> Manifest fails { std.json.Bad } {
+    std.json.decode<Manifest>(text)?
+}
+
+pub fn diff_files(current: Vec<FileRecord>, saved: Vec<FileRecord>) -> Diff {
+    let by_path = std.Map.new<str, str>()
+    for r in saved { by_path.insert(r.path.clone(), r.digest.clone()) }
+    let matched: u64 = 0
+    let added: Vec<str> = []
+    let changed: Vec<str> = []
+    for r in current {
+        match by_path.shift_remove(r.path.clone()) {
+            .Some(old) => {
+                if old == r.digest { matched += 1 } else { changed.push(r.path.clone()) }
+            }
+            .None => added.push(r.path.clone()),
+        }
+    }
+    let removed: Vec<str> = []
+    for k in by_path.keys_view() { removed.push(k.clone()) }
+    Diff { matched, added, removed, changed }
+}

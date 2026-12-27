@@ -1,0 +1,19 @@
+namespace cleanfmt
+
+test "streams a file hash equal to blake3 of its bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.bin", "cleanfmt digest check")?
+        let (size, digest) = file_hash("a.bin")?
+        assert size == 21
+        assert digest == std.enc.hex_32(std.hash.blake3(std.bytes.of_str("cleanfmt digest check").view_of()))
+    }
+}
+
+test "head_bytes caps the sampled prefix" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("b.bin", "0123456789")?
+        let head = head_bytes("b.bin", 4)?
+        assert head.len() == 4
+        assert std.text.from_utf8_slice(head.view_of())? == "0123"
+    }
+}

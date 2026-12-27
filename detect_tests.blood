@@ -1,0 +1,23 @@
+namespace cleanfmt
+
+test "detects standard PNG magic" {
+    assert detect_kind([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]) == "png"
+}
+
+test "detects standard ZIP and GZIP magic" {
+    assert detect_kind([0x50, 0x4b, 0x03, 0x04, 0x00]) == "zip"
+    assert detect_kind([0x1f, 0x8b, 0x08, 0x00]) == "gzip"
+}
+
+test "classifies utf8 text and opaque binary" {
+    assert detect_kind(std.bytes.of_str("hello clean-room\n").view_of()) == "utf8-text"
+    assert detect_kind([0x00, 0x01, 0x02, 0xff, 0xfe]) == "binary"
+}
+
+test "printable percentage and distinct byte count" {
+    let s = std.bytes.of_str("abcd\n").view_of()
+    assert printable_pct(s) == 100
+    assert distinct_bytes(s) == 5
+    assert printable_pct([0x00, 0xff]) == 0
+    assert distinct_bytes([0x00, 0x00, 0x01]) == 2
+}

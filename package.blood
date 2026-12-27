@@ -1,0 +1,6 @@
+Package {
+    name: "cleanfmt"
+    version: "0.1.0"
+    entry: "cleanfmt.main"
+    deps: [Dep { name: "zip", source: .Blood }]
+}

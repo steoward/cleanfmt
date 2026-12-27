@@ -1,0 +1,30 @@
+namespace cleanfmt
+
+pub const CHUNK_BYTES: u64 = 1024 * 1024
+
+/// Streams a regular file through BLAKE3 in constant memory and returns (length, hex digest).
+/// The digest is an integrity fingerprint, not an authentication or cryptographic signature.
+pub fn file_hash(path: str) -> (u64, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let h = std.hash.Blake3.new()
+    let at: u64 = 0
+    loop {
+        if at >= st.len { break (st.len, std.enc.hex_32(h.finish())) }
+        let want = std.num.min(CHUNK_BYTES, st.len - at)
+        let part = std.sys.Fs.read_exact_at(fd, at, want)?
+        if part.len() == 0 { break (at, std.enc.hex_32(h.finish())) }
+        h.update(part.view_of())
+        at += part.len()
+    }
+}
+
+/// Reads at most `max` leading bytes of a regular file without loading the whole file.
+pub fn head_bytes(path: str, max: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    if st.len == 0 || max == 0 { return [] }
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_exact_at(fd, 0, std.num.min(st.len, max))?
+}

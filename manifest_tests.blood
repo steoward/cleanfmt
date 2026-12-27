@@ -1,0 +1,30 @@
+namespace cleanfmt
+
+test "indexes a directory tree and roundtrips the JSON manifest" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("root/sub")?
+        std.sys.write_text("root/one.txt", "one")?
+        std.sys.write_text("root/sub/two.txt", "two")?
+        let files = scan_dir("root")?
+        assert files.len() == 2
+        assert files[0].path == "one.txt"
+        assert files[1].path == "sub/two.txt"
+        assert files[0].kind == "utf8-text"
+        let m = Manifest { format: "cleanfmt-manifest", version: 1, root: "root", confirm_owned: true, files }
+        let parsed = parse_manifest(manifest_text(m))?
+        assert parsed.files.len() == 2
+        assert parsed.files[1].size == 3
+    }
+}
+
+test "diff reports matched, added, removed and changed paths" {
+    let a = FileRecord { path: "a.txt", size: 1, digest: "aa", kind: "utf8-text" }
+    let b = FileRecord { path: "b.txt", size: 1, digest: "bb", kind: "utf8-text" }
+    let a2 = FileRecord { path: "a.txt", size: 1, digest: "cc", kind: "utf8-text" }
+    let c = FileRecord { path: "c.txt", size: 1, digest: "dd", kind: "utf8-text" }
+    let d = diff_files([a, b], [a2, c])
+    assert d.matched == 0
+    assert d.added.len() == 1 && d.added[0] == "b.txt"
+    assert d.removed.len() == 1 && d.removed[0] == "c.txt"
+    assert d.changed.len() == 1 && d.changed[0] == "a.txt"
+}
